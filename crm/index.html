@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRM de ventas</title>
+<style>
+:root{--bg:#f3f5f4;--card:#fff;--ink:#17211d;--soft:#56645e;--line:#d8dfdb;--brand:#0f6b4f;--brand-bg:#e2f1eb;--warn:#8a4b00;--warn-bg:#fdeed8;--info:#1f4e87;--info-bg:#e4edf8}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:960px;margin:0 auto;padding:16px 16px 60px}
+header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;justify-content:space-between;margin-bottom:12px}
+h1{font-size:22px}h2{font-size:20px;margin-bottom:4px}h3{font-size:16px;margin:20px 0 8px}
+nav{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin-bottom:18px}
+nav button{border:0;background:none;padding:11px 13px;font:inherit;color:var(--soft);cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap}
+nav button[aria-current=page]{color:var(--brand);border-color:var(--brand);font-weight:650}
+.muted{color:var(--soft);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:10px 0}
+.row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}
+.btn{display:inline-block;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:9px 14px;font:inherit;cursor:pointer;text-decoration:none}
+.btn.main{background:var(--brand);border-color:var(--brand);color:#fff}.btn.danger{color:#a3201b}
+.link{border:0;background:none;color:var(--brand);font:inherit;font-weight:650;cursor:pointer;padding:0;text-align:left;text-decoration:underline;text-underline-offset:3px}
+:focus-visible{outline:3px solid #6db59b;outline-offset:2px}
+.tag{display:inline-block;border-radius:6px;padding:2px 8px;font-size:13px;background:var(--brand-bg);color:var(--brand)}
+.tag.warn{background:var(--warn-bg);color:var(--warn)}.tag.info{background:var(--info-bg);color:var(--info)}
+input,select,textarea{font:inherit;border:1px solid #aab6b0;border-radius:8px;padding:9px 10px;background:#fff;color:inherit;width:100%}
+input[type=checkbox]{width:18px;height:18px;flex:none;margin-top:3px}
+label.f{display:block;font-size:14px;color:var(--soft)}label.f>*{margin-top:3px;color:var(--ink);font-size:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:13px;color:var(--soft);font-weight:600}.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.pick{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.notice{background:var(--info-bg);color:var(--info);padding:10px 14px;border-radius:8px;margin-bottom:12px}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 18px;border-radius:8px;max-width:90vw}#toast:empty{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><h1>CRM de ventas</h1><label class="muted">Mirar los últimos <select id="months" style="width:auto;padding:4px 8px"><option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>12</option></select> meses</label></header>
+<nav id="nav"></nav>
+<div id="notice"></div>
+<main id="main"></main>
+</div>
+<div id="toast" role="status"></div>
+<script>
+'use strict';
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const key=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
+const clean=s=>String(s??'').replace(/\s+/g,' ').trim();
+const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const today=()=>iso(new Date());
+const dayNo=s=>{const[y,m,d]=s.split('-').map(Number);return Math.round(Date.UTC(y,m-1,d)/864e5)};
+const days=(a,b)=>dayNo(b)-dayNo(a);
+const showDate=s=>s.split('-').reverse().join('/');
+const money=n=>'$ '+Math.round(n).toLocaleString('es-UY');
+function monthsAgo(n){const d=new Date(),day=d.getDate();d.setDate(1);d.setMonth(d.getMonth()-n);d.setDate(Math.min(day,new Date(d.getFullYear(),d.getMonth()+1,0).getDate()));return iso(d)}
+let toastT;function toast(t){$('#toast').textContent=t;clearTimeout(toastT);toastT=setTimeout(()=>$('#toast').textContent='',4500)}
+
+/* ---------- datos: quedan en este navegador (IndexedDB) ---------- */
+const empty=()=>({demo:false,months:4,sales:[],phones:{},rules:[],contacts:[]});
+let S=empty(),X=null,db=null,storageOk=true;
+function openDb(){return new Promise((ok,no)=>{const r=indexedDB.open('crm-ventas',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
+function loadDb(){return new Promise((ok,no)=>{const r=db.transaction('kv').objectStore('kv').get('state');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
+function save(){X=null;if(!db)return;const t=db.transaction('kv','readwrite');t.objectStore('kv').put(S,'state');t.onerror=t.onabort=()=>{storageOk=false;render()}}
+
+/* ---------- lectura de fechas y números ---------- */
+function parseDate(v){
+  if(typeof v==='number'||/^\d{5}(\.\d+)?$/.test(v)){const n=Math.floor(+v);return n>20000&&n<80000?new Date((n-25569)*864e5).toISOString().slice(0,10):null}
+  const s=clean(v);let m=s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/),y,mo,d;
+  if(m)[,y,mo,d]=m;else{m=s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4}|\d{2})(?!\d)/);if(!m)return null;[,d,mo,y]=m;if(y.length===2)y='20'+y}
+  const t=new Date(Date.UTC(+y,mo-1,+d));
+  return t.getUTCMonth()===mo-1&&t.getUTCDate()===+d?t.toISOString().slice(0,10):null}
+function parseNum(v){
+  if(typeof v==='number')return v;
+  let s=String(v??'').replace(/[^\d.,()-]/g,'');if(!/\d/.test(s))return null;
+  const neg=/^\(.*\)$/.test(s)||s.includes('-');s=s.replace(/[()-]/g,'');
+  const c=s.lastIndexOf(','),p=s.lastIndexOf('.');
+  if(c>=0&&p>=0)s=c>p?s.replace(/\./g,'').replace(',','.'):s.replace(/,/g,'');
+  else if(c>=0)s=s.split(',').length>2?s.replace(/,/g,''):s.replace(',','.');
+  else if(/^[1-9]\d{0,2}(\.\d{3})+$/.test(s))s=s.replace(/\./g,'');
+  const n=parseFloat(s);return isNaN(n)?null:neg?-n:n}
+const anon=k=>!k||/^(consumidor|cliente) final$|^consumo final$|^contado$|^mostrador$|^cliente contado$/.test(k);
+function waPhone(p){let d=String(p??'').replace(/\D/g,'').replace(/^00/,'');if(/^09\d{7}$/.test(d))d='598'+d.slice(1);else if(/^9\d{7}$/.test(d))d='598'+d;return d.length>=10?d:''}
+
+/* ---------- el análisis ---------- */
+function analyze(){
+  if(X)return X;
+  const t=today(),from=monthsAgo(S.months),C=new Map(),P=new Map(),T=new Map();
+  S.sales.forEach((s,i)=>{
+    if(s.date>t)return;
+    const ck=key(s.client),pk=key(s.product),known=!anon(ck);
+    if(!P.has(pk))P.set(pk,s.product);
+    if(known){
+      if(!C.has(ck))C.set(ck,{k:ck,name:s.client,last:'',total:0,prods:new Map()});
+      const c=C.get(ck);let p=c.prods.get(pk);
+      if(!p)c.prods.set(pk,p={k:pk,dates:new Set(),last:'',qty:0,amount:0});
+      if(s.date>=from){p.qty+=s.qty;p.amount+=s.amount;c.total+=s.amount}
+      if(s.qty>0&&s.amount>=0){p.dates.add(s.date);if(s.date>p.last)p.last=s.date;if(s.date>c.last)c.last=s.date}
+    }
+    if(s.qty>0&&s.amount>=0){const tk=s.ticket?ck+'#'+s.ticket+'#'+s.date:known?ck+'@'+s.date:'row'+i;if(!T.has(tk))T.set(tk,new Set());T.get(tk).add(pk)}
+  });
+  // productos que salen juntos en la misma compra
+  const cnt=new Map(),pair=new Map();
+  for(const set of T.values()){const a=[...set];a.forEach(p=>cnt.set(p,(cnt.get(p)||0)+1));
+    for(const p of a){let m=pair.get(p);if(!m)pair.set(p,m=new Map());for(const q of a)if(p!==q)m.set(q,(m.get(q)||0)+1)}}
+  const comp=new Map(),add=(a,o)=>{if(!comp.has(a))comp.set(a,[]);comp.get(a).push(o)};
+  for(const r of S.rules)add(r.a,{k:r.b,manual:true,conf:1,n:0});
+  for(const[a,m]of pair)for(const[b,n]of m){
+    const conf=n/cnt.get(a),lift=conf/(cnt.get(b)/T.size);
+    if(n>=3&&conf>=.2&&lift>=1.2&&!S.rules.some(r=>r.a===a&&r.b===b))add(a,{k:b,n,conf,of:cnt.get(a)})}
+  for(const l of comp.values())l.sort((x,y)=>(y.manual?1:0)-(x.manual?1:0)||y.conf-x.conf);
+  for(const c of C.values()){
+    c.recent=[...c.prods.values()].filter(p=>p.last>=from&&p.qty>0).sort((a,b)=>b.dates.size-a.dates.size||b.amount-a.amount);
+    c.lost=!!c.last&&c.last<from;
+    for(const p of c.prods.values()){const d=[...p.dates].sort();p.since=p.last?days(p.last,t):null;
+      p.every=d.length>1?Math.max(1,Math.round(days(d[0],d[d.length-1])/(d.length-1))):null}
+    c.due=c.recent.filter(p=>p.every&&p.dates.size>=3&&p.since>=p.every*.9).sort((a,b)=>b.since/b.every-a.since/a.every);
+    const base=c.recent.length?c.recent:[...c.prods.values()].filter(p=>p.last).sort((a,b)=>b.dates.size-a.dates.size).slice(0,5);
+    c.base=base;const has=new Set(base.map(p=>p.k)),best=new Map();
+    for(const p of base)for(const o of comp.get(p.k)||[]){if(has.has(o.k))continue;const b=best.get(o.k);if(!b||(o.manual&&!b.manual)||(o.manual===b.manual&&o.conf>b.conf))best.set(o.k,{...o,why:p.k})}
+    c.offer=[...best.values()].sort((x,y)=>(y.manual?1:0)-(x.manual?1:0)||y.conf-x.conf).slice(0,5);
+    c.contact=S.contacts.filter(k=>k.client===c.k).sort((a,b)=>b.date.localeCompare(a.date))[0];
+  }
+  const names=k=>P.get(k)||S.rules.find(r=>r.a===k)?.an||S.rules.find(r=>r.b===k)?.bn||k;
+  return X={C,P,comp,names,tickets:T.size,from}}
+
+/* ---------- pantallas ---------- */
+let tab='hoy',cur=null,q='',imp=null;
+const TABS={hoy:'A quién llamar',clientes:'Clientes',comp:'Complementarios',datos:'Cargar ventas'};
+function render(){
+  $('#months').value=S.months;
+  $('#nav').innerHTML=Object.entries(TABS).map(([k,v])=>`<button data-tab="${k}"${tab===k?' aria-current="page"':''}>${v}</button>`).join('');
+  $('#notice').innerHTML=(storageOk?'':'<p class="notice">Este navegador no está guardando los datos: se pierden al cerrar. Bajá un respaldo o abrí el archivo en Chrome, Edge o Safari.</p>')+(S.demo?'<p class="notice">Estás viendo datos de ejemplo inventados. Se borran solos cuando cargues tus ventas.</p>':'');
+  $('#main').innerHTML=cur?vClient():{hoy:vHoy,clientes:vClientes,comp:vComp,datos:vDatos}[tab]()}
+const none='<div class="card"><p>Todavía no hay ventas cargadas.</p><p style="margin-top:10px"><button class="btn main" data-tab="datos">Cargar ventas</button></p></div>';
+function vHoy(){
+  const x=analyze(),N=x.names;if(!x.C.size)return none;
+  const L=[...x.C.values()].filter(c=>c.base.length&&!(c.contact&&days(c.contact.date,today())<7));
+  const val=c=>c.base.reduce((s,p)=>s+Math.max(0,p.amount),0);
+  const due=L.filter(c=>c.due.length).sort((a,b)=>val(b)-val(a)),lost=L.filter(c=>c.lost).sort((a,b)=>b.last.localeCompare(a.last)),cross=L.filter(c=>!c.due.length&&!c.lost&&c.offer.length).sort((a,b)=>val(b)-val(a));
+  const card=(c,why)=>`<div class="card"><div class="row"><button class="link" data-client="${esc(c.k)}">${esc(c.name)}</button><button class="btn main" data-client="${esc(c.k)}">Preparar oferta</button></div>${why}${c.offer.length?`<p style="margin-top:6px"><span class="tag">Sumale</span> ${c.offer.slice(0,3).map(o=>esc(N(o.k))).join(', ')}</p>`:''}</div>`;
+  const block=(t,d,l,f)=>l.length?`<h3>${t} (${l.length})</h3><p class="muted">${d}</p>${l.slice(0,25).map(c=>card(c,f(c))).join('')}${l.length>25?`<p class="muted">Se muestran los primeros 25.</p>`:''}`:'';
+  const done=S.contacts.filter(k=>k.offered.length),ok=done.filter(k=>S.sales.some(s=>key(s.client)===k.client&&s.qty>0&&s.date>=k.date&&s.date<=today()&&days(k.date,s.date)<=15&&k.offered.includes(key(s.product)))).length;
+  return`<h2>A quién llamar hoy</h2><p class="muted">Quien ya contactaste no vuelve a aparecer por 7 días.${done.length?` Llevás ${done.length} ${done.length===1?'oferta hecha':'ofertas hechas'}; en ${ok} el cliente compró algo de lo ofrecido dentro de los 15 días.`:''}</p>`+
+  (block('Les toca reponer','Compran esto seguido y ya pasó, o está por pasar, su plazo habitual.',due,c=>`<p style="margin-top:6px">${c.due.slice(0,3).map(p=>`<span class="tag warn">Reponer</span> ${esc(N(p.k))} <span class="muted">compra cada ${p.every} días, van ${p.since}</span>`).join('<br>')}</p>`)+
+  block('Dejaron de comprar',`No compran hace más de ${S.months} ${S.months===1?'mes':'meses'}.`,lost,c=>`<p class="muted" style="margin-top:6px">Última compra ${showDate(c.last)}. Llevaba ${c.base.slice(0,3).map(p=>esc(N(p.k))).join(', ')}.</p>`)+
+  block('Para ofrecerles algo más','Compran al día, pero no llevan productos que otros sí llevan junto con los suyos.',cross,()=>'')||'<div class="card">No hay clientes pendientes por ahora.</div>')}
+function rowsClientes(){const x=analyze(),k=key(q);const l=[...x.C.values()].filter(c=>c.k.includes(k)).sort((a,b)=>b.total-a.total);
+  return l.slice(0,200).map(c=>`<tr><td><button class="link" data-client="${esc(c.k)}">${esc(c.name)}</button></td><td>${c.last?showDate(c.last):'-'}${c.lost?' <span class="tag warn">Dejó de comprar</span>':''}</td><td class="n">${c.recent.length}</td><td class="n">${money(c.total)}</td></tr>`).join('')||'<tr><td colspan="4">Ningún cliente con ese nombre.</td></tr>'}
+function vClientes(){if(!analyze().C.size)return none;
+  return`<h2>Clientes</h2><p class="muted">Ordenados por lo que compraron desde el ${showDate(X?.from||analyze().from)}.</p><input id="q" type="search" placeholder="Buscar cliente" aria-label="Buscar cliente" value="${esc(q)}" style="margin:12px 0"><div class="card scroll"><table><thead><tr><th>Cliente</th><th>Última compra</th><th class="n">Productos</th><th class="n">Compró</th></tr></thead><tbody id="rows">${rowsClientes()}</tbody></table></div>`}
+function vClient(){
+  const x=analyze(),c=x.C.get(cur),N=x.names;if(!c){cur=null;return vClientes()}
+  const old=c.recent.length?[]:c.base,rep=c.recent.length?[...c.due,...c.recent.filter(p=>!c.due.includes(p))]:old;
+  const pick=(k,on,txt)=>`<label class="pick"><input type="checkbox" class="offer" value="${esc(k)}"${on?' checked':''}><span>${esc(N(k))}<br><span class="muted">${txt}</span></span></label>`;
+  return`<p><button class="link" data-back>← Volver</button></p><h2 style="margin-top:10px">${esc(c.name)}</h2><p class="muted">${c.last?'Última compra '+showDate(c.last)+'. ':''}Compró ${money(c.total)} en los últimos ${S.months} meses.${c.contact?` Último contacto ${showDate(c.contact.date)}.`:''}</p>
+  <h3>Qué compró en los últimos ${S.months} meses</h3><div class="card scroll">${c.recent.length?`<table><thead><tr><th>Producto</th><th class="n">Veces</th><th class="n">Cantidad</th><th class="n">Importe</th><th>Última vez</th><th>Compra cada</th></tr></thead><tbody>${c.recent.map(p=>`<tr><td>${esc(N(p.k))}${c.due.includes(p)?' <span class="tag warn">Reponer</span>':''}</td><td class="n">${[...p.dates].filter(d=>d>=x.from).length}</td><td class="n">${(+p.qty.toFixed(2)).toLocaleString('es-UY')}</td><td class="n">${money(p.amount)}</td><td>${showDate(p.last)}</td><td>${p.every?p.every+' días':'-'}</td></tr>`).join('')}</tbody></table>`:'Nada en este período.'}</div>
+  <h3>Qué ofrecerle</h3><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(270px,1fr))"><div class="card"><strong>${c.recent.length?'Lo que ya compra':'Lo que compraba antes'}</strong>${rep.slice(0,10).map((p,i)=>pick(p.k,c.due.length?c.due.includes(p)&&i<3:i<2,p.every?`compra cada ${p.every} días, van ${p.since}`:`última vez hace ${p.since} días`)).join('')||'<p class="muted">Sin productos.</p>'}</div>
+  <div class="card"><strong>Complementarios que no lleva</strong>${c.offer.map((o,i)=>pick(o.k,i<2,o.manual?`lo definiste para ${esc(N(o.why))}`:`va en el ${Math.round(o.conf*100)}% de las compras de ${esc(N(o.why))}`)).join('')||'<p class="muted">Todavía no hay sugerencias. Podés definirlas en Complementarios.</p>'}</div></div>
+  <h3>Mensaje</h3><div class="card"><textarea id="msg" rows="6" aria-label="Mensaje">${esc('')}</textarea><label class="f" style="margin:10px 0;max-width:260px">Celular<input id="phone" inputmode="tel" value="${esc(S.phones[c.k]||'')}" placeholder="099 123 456"></label><div class="row" style="justify-content:flex-start"><button class="btn main" data-wa>Abrir en WhatsApp</button><button class="btn" data-copy>Copiar mensaje</button><button class="btn" data-contacted>Marcar como contactado</button></div><p class="muted" style="margin-top:8px">WhatsApp se abre con el texto escrito; lo mandás vos.</p></div>`}
+const offered=()=>[...document.querySelectorAll('.offer:checked')].map(e=>e.value);
+function fillMsg(){if(!cur||!$('#msg'))return;const x=analyze(),c=x.C.get(cur),o=offered(),mine=o.filter(k=>c.base.some(p=>p.k===k)),extra=o.filter(k=>!mine.includes(k)),li=a=>a.map(k=>'- '+x.names(k)).join('\n');
+  $('#msg').value=`Hola ${c.name}, ¿cómo estás?`+(mine.length?`\n\n¿Necesitás reponer?\n${li(mine)}`:'')+(extra.length?`\n\n${mine.length?'También te puede servir':'Te puede servir'}:\n${li(extra)}`:'')+'\n\n¿Te preparo algo?'}
+function vComp(){
+  const x=analyze(),N=x.names;const learned=[],seen=new Set();for(const[a,l]of x.comp)for(const o of l)if(!o.manual)learned.push({a,...o});learned.sort((a,b)=>b.n-a.n||b.conf-a.conf);
+  const L=learned.filter(o=>{const k=[o.a,o.k].sort().join('|');if(seen.has(k))return false;seen.add(k);return true});
+  return`<h2>Productos complementarios</h2><p class="muted">Se ofrecen los que ves abajo a quien compra uno y no el otro.</p>
+  <h3>Los que definís vos</h3><form id="rule" class="card"><div class="grid" style="align-items:end"><label class="f">A quien compra<input name="a" list="prods" required></label><label class="f">Ofrecerle<input name="b" list="prods" required></label><button class="btn main">Agregar</button></div></form>${S.rules.length?`<div class="card scroll"><table><tbody>${S.rules.map((r,i)=>`<tr><td>${esc(r.an)}</td><td>${esc(r.bn)}</td><td class="n"><button class="link" data-delrule="${i}">Quitar</button></td></tr>`).join('')}</tbody></table></div>`:''}
+  <h3>Los que salen de tus ventas</h3><p class="muted">Se llevaron juntos al menos 3 veces, y más seguido de lo que daría la casualidad.</p><div class="card scroll">${L.length?`<table><thead><tr><th>Quien lleva</th><th>También lleva</th><th class="n">Juntos</th><th class="n">De cada 100</th></tr></thead><tbody>${L.slice(0,100).map(o=>`<tr><td>${esc(N(o.a))}</td><td>${esc(N(o.k))}</td><td class="n">${o.n} veces</td><td class="n">${Math.round(o.conf*100)}</td></tr>`).join('')}</tbody></table>`:'Todavía no hay suficientes ventas para detectarlos.'}</div>${lists()}`}
+const lists=()=>{const x=analyze();return`<datalist id="prods">${[...x.P.values()].slice(0,3000).map(p=>`<option value="${esc(p)}">`).join('')}</datalist><datalist id="clis">${[...x.C.values()].slice(0,3000).map(c=>`<option value="${esc(c.name)}">`).join('')}</datalist>`};
+
+/* ---------- carga ---------- */
+const FIELDS={date:['Fecha',1,/fecha|^dia$|emision/],client:['Cliente',1,/cliente|razon social|^nombre$|receptor/],product:['Producto',1,/producto|articulo|descripcion|detalle|concepto|item/],qty:['Cantidad',0,/cantidad|^cant|unidades/],amount:['Importe de la línea',0,/importe|total|monto|subtotal/],ticket:['N° de factura o ticket',0,/factura|ticket|comprobante|boleta|^numero$|^nro/],phone:['Celular',0,/celular|telefono|whatsapp|^tel|movil/]};
+const F_ORDER=Object.keys(FIELDS);
+function vDatos(){
+  if(imp)return vMap();
+  return`<h2>Cargar ventas</h2><p class="muted">${S.demo?'':`Hay ${S.sales.length.toLocaleString('es-UY')} renglones de venta cargados.`}</p>
+  <h3>Desde tu sistema o Excel</h3><div class="card"><p>Hace falta una fila por producto vendido, con fecha, cliente y producto. Cantidad, importe, factura y celular ayudan, pero no son obligatorios.</p><label class="f" style="margin:12px 0">Archivo Excel (.xlsx) o CSV<input type="file" id="file" accept=".xlsx,.csv,.txt,.tsv"></label><label class="f">O copiá las celdas en Excel y pegalas acá, con los títulos<textarea id="paste" rows="4"></textarea></label><button class="btn main" data-paste style="margin-top:10px">Leer lo pegado</button></div>
+  <h3>Una venta a mano</h3><form id="sale" class="card"><div class="grid" style="align-items:end"><label class="f">Fecha<input type="date" name="date" value="${today()}" max="${today()}" required></label><label class="f">Cliente<input name="client" list="clis" required></label><label class="f">Celular<input name="phone" inputmode="tel"></label><label class="f">Producto<input name="product" list="prods" required></label><label class="f">Cantidad<input name="qty" inputmode="decimal" value="1" required></label><label class="f">Importe<input name="amount" inputmode="decimal"></label><button class="btn main">Guardar venta</button></div></form>
+  <h3>Respaldo</h3><div class="card"><p>Los datos quedan solo en este navegador. Bajá un respaldo cada tanto, y usalo para pasarlos a otra computadora.</p><div class="row" style="justify-content:flex-start;margin-top:10px"><button class="btn" data-export>Bajar respaldo</button><label class="btn">Recuperar respaldo<input type="file" id="restore" accept=".json" hidden></label><button class="btn danger" data-wipe>Borrar todo</button></div></div>${S.demo?'':lists()}`}
+function vMap(){const h=imp.rows[0];
+  return`<h2>¿Qué es cada columna?</h2><p class="muted">${imp.rows.length-1} filas leídas. Revisá que cada dato apunte a la columna correcta.</p><form id="map" class="card"><div class="grid">${F_ORDER.map(f=>`<label class="f">${FIELDS[f][0]}${FIELDS[f][1]?' (obligatorio)':''}<select name="${f}"${FIELDS[f][1]?' required':''}><option value="">No está</option>${h.map((c,i)=>`<option value="${i}"${imp.map[f]===i?' selected':''}>${esc(c||'Columna '+(i+1))}</option>`).join('')}</select></label>`).join('')}</div><div class="row" style="justify-content:flex-start;margin-top:14px"><button class="btn main">Cargar ventas</button><button type="button" class="btn" data-cancel>Cancelar</button></div></form><h3>Primeras filas</h3><div class="card scroll"><table><thead><tr>${h.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${imp.rows.slice(1,6).map(r=>`<tr>${h.map((_,i)=>`<td>${esc(r[i])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`}
+function parseText(t){
+  t=t.replace(/^\ufeff/,'');const first=t.split(/\r?\n/).slice(0,5).join('\n'),sep=['\t',';',','].sort((a,b)=>first.split(b).length-first.split(a).length)[0];
+  const rows=[];let r=[],c='',inq=false;
+  for(let i=0;i<t.length;i++){const ch=t[i];if(inq){if(ch==='"'){if(t[i+1]==='"'){c+='"';i++}else inq=false}else c+=ch}else if(ch==='"'&&c==='')inq=true;else if(ch===sep){r.push(c);c=''}else if(ch==='\n'){r.push(c.replace(/\r$/,''));rows.push(r);r=[];c=''}else c+=ch}
+  if(c||r.length){r.push(c.replace(/\r$/,''));rows.push(r)}return rows}
+async function parseXlsx(buf){
+  const v=new DataView(buf),u=new Uint8Array(buf),td=new TextDecoder(),files={};let e=buf.byteLength-22;while(e>=0&&v.getUint32(e,true)!==0x06054b50)e--;if(e<0)throw Error('no es un .xlsx');
+  let p=v.getUint32(e+16,true);for(let i=v.getUint16(e+10,true);i>0;i--){const nl=v.getUint16(p+28,true);files[td.decode(u.subarray(p+46,p+46+nl)).replace(/^\//,'')]={m:v.getUint16(p+10,true),s:v.getUint32(p+20,true),o:v.getUint32(p+42,true)};p+=46+nl+v.getUint16(p+30,true)+v.getUint16(p+32,true)}
+  const xml=async n=>{const f=files[n];if(!f)return null;const s=f.o+30+v.getUint16(f.o+26,true)+v.getUint16(f.o+28,true),b=u.subarray(s,s+f.s);const txt=f.m===0?td.decode(b):await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();return new DOMParser().parseFromString(txt,'text/xml')};
+  const tags=(n,t)=>[...n.getElementsByTagNameNS('*',t)],text=n=>tags(n,'t').filter(t=>t.parentNode.localName!=='rPh').map(t=>t.textContent).join('');
+  const ss=await xml('xl/sharedStrings.xml'),str=ss?tags(ss,'si').map(text):[];
+  const wb=await xml('xl/workbook.xml'),rel=await xml('xl/_rels/workbook.xml.rels');let best=[];
+  for(const sh of tags(wb,'sheet')){const id=[...sh.attributes].find(a=>a.localName==='id'&&a.name!=='id')?.value,tg=tags(rel,'Relationship').find(r=>r.getAttribute('Id')===id)?.getAttribute('Target');if(!tg)continue;
+    const d=await xml(tg.startsWith('/')?tg.slice(1):'xl/'+tg);if(!d)continue;
+    const rows=tags(d,'row').map(r=>{const o=[];let at=0;for(const c of tags(r,'c')){const ref=(c.getAttribute('r')||'').match(/^[A-Z]+/);if(ref)at=[...ref[0]].reduce((n,l)=>n*26+l.charCodeAt(0)-64,0)-1;const ty=c.getAttribute('t'),x=tags(c,'v')[0]?.textContent;o[at++]=ty==='s'?str[+x]:ty==='inlineStr'?text(c):x==null?'':!ty||ty==='n'?+x:x}return Array.from(o,z=>z??'')});
+    if(rows.length>best.length)best=rows}
+  return best}
+function startImport(rows){
+  rows=rows.filter(r=>r.some(c=>clean(c)));
+  const guess=r=>{const m={},used=new Set();for(const f of F_ORDER){const i=r.findIndex((c,i)=>!used.has(i)&&typeof c==='string'&&FIELDS[f][2].test(key(c)));if(i>=0){m[f]=i;used.add(i)}}return m};
+  let at=0,b=-1;rows.slice(0,20).forEach((r,i)=>{const n=Object.keys(guess(r)).length;if(n>b){b=n;at=i}});rows=rows.slice(at);
+  if(rows.length<2){toast('No encontré filas para leer. Tiene que haber títulos y al menos una venta.');return}
+  const w=rows.reduce((m,r)=>Math.max(m,r.length),0);rows[0]=Array.from({length:w},(_,i)=>rows[0][i]??'');
+  imp={rows,map:guess(rows[0])};render()}
+function dropDemo(){if(S.demo)S={...empty(),months:S.months};X=null}
+const saleKey=s=>[s.date,key(s.client),key(s.product),s.qty,s.amount,s.ticket].join('|');
+function doImport(m){
+  const out=[],ph={};let bad=0;const g=(r,f)=>m[f]===''?'':r[+m[f]];
+  for(const r of imp.rows.slice(1)){const date=parseDate(g(r,'date')),product=clean(g(r,'product')),client=clean(g(r,'client'));if(!date||!product){bad++;continue}
+    const amount=parseNum(g(r,'amount'))??0;let qty=parseNum(g(r,'qty'));if(qty==null)qty=amount<0?-1:1;if(amount<0&&qty>0)qty=-qty;
+    out.push({date,client,product,qty,amount:qty<0?-Math.abs(amount):amount,ticket:clean(g(r,'ticket'))});const p=clean(g(r,'phone'));if(p&&!anon(key(client)))ph[key(client)]=p}
+  if(!out.length){toast('No pude leer ninguna venta. Revisá las columnas de fecha y producto.');return}
+  dropDemo();const have=new Map();for(const s of S.sales){const k=saleKey(s);have.set(k,(have.get(k)||0)+1)}
+  let added=0,dup=0;for(const s of out){const k=saleKey(s),n=have.get(k)||0;if(n){have.set(k,n-1);dup++}else{S.sales.push(s);added++}}
+  Object.assign(S.phones,ph);save();imp=null;tab='hoy';render();toast(`${added} ventas cargadas.${dup?` ${dup} ya estaban.`:''}${bad?` ${bad} filas sin fecha o producto quedaron afuera.`:''}`)}
+
+/* ---------- eventos ---------- */
+function contacted(){S.contacts.push({client:cur,date:today(),offered:offered()});save()}
+function savePhone(){const v=clean($('#phone').value);if(v)S.phones[cur]=v;else delete S.phones[cur];save()}
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+  if(d.tab){tab=d.tab;cur=null;imp=null;render()}
+  else if(d.client!=null){cur=d.client;render();fillMsg();scrollTo(0,0)}
+  else if('back'in d){cur=null;render()}
+  else if('wa'in d){savePhone();const n=waPhone($('#phone').value);if(!n){toast('Escribí el celular del cliente.');$('#phone').focus();return}open(`https://wa.me/${n}?text=${encodeURIComponent($('#msg').value)}`,'_blank','noopener')}
+  else if('copy'in d){try{await navigator.clipboard.writeText($('#msg').value);toast('Mensaje copiado.')}catch{$('#msg').select();toast('Usá Copiar del teclado: el texto ya está seleccionado.')}}
+  else if('contacted'in d){savePhone();contacted();cur=null;tab='hoy';render();toast('Contacto anotado.')}
+  else if(d.delrule){S.rules.splice(+d.delrule,1);save();render()}
+  else if('paste'in d)startImport(parseText($('#paste').value));
+  else if('cancel'in d){imp=null;render()}
+  else if('export'in d){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));a.download=`respaldo-crm-${today()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+  else if('wipe'in d){if(confirm('¿Borrar todas las ventas, reglas y contactos de este navegador?')){S={...empty(),months:S.months};save();render()}}
+});
+document.addEventListener('change',async e=>{const t=e.target;
+  if(t.id==='months'){S.months=+t.value;save();render();fillMsg()}
+  else if(t.classList.contains('offer'))fillMsg();
+  else if(t.id==='phone')savePhone();
+  else if(t.id==='file'&&t.files[0]){const f=t.files[0];try{if(/\.xls$/i.test(f.name))throw Error('guardalo como .xlsx');const buf=await f.arrayBuffer();if(/\.xlsx$/i.test(f.name))startImport(await parseXlsx(buf));else{let s;try{s=new TextDecoder('utf-8',{fatal:true}).decode(buf)}catch{s=new TextDecoder('windows-1252').decode(buf)}startImport(parseText(s))}}catch(x){toast('No pude leer el archivo: '+x.message)}t.value=''}
+  else if(t.id==='restore'&&t.files[0]){try{const o=JSON.parse(await t.files[0].text());if(!Array.isArray(o.sales)||!Array.isArray(o.rules)||!Array.isArray(o.contacts)||!o.phones||!o.sales.every(s=>parseDate(s.date)===s.date&&typeof s.qty==='number'&&typeof s.amount==='number'))throw 0;if(!S.demo&&S.sales.length&&!confirm('Esto reemplaza lo que hay cargado ahora. ¿Seguir?'))return;S={...empty(),...o,months:+o.months||4};save();render();toast('Respaldo recuperado.')}catch{toast('Ese archivo no es un respaldo de este CRM.')}}
+});
+document.addEventListener('input',e=>{if(e.target.id==='q'){q=e.target.value;$('#rows').innerHTML=rowsClientes()}});
+document.addEventListener('submit',e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));
+  if(e.target.id==='map')doImport(f);
+  else if(e.target.id==='rule'){const a=key(f.a),b=key(f.b);if(a===b){toast('Elegí dos productos distintos.');return}if(!S.rules.some(r=>r.a===a&&r.b===b))S.rules.push({a,b,an:clean(f.a),bn:clean(f.b)});save();render()}
+  else if(e.target.id==='sale'){const qty=parseNum(f.qty);if(!(qty>0)){toast('La cantidad tiene que ser mayor que cero.');return}dropDemo();S.sales.push({date:f.date,client:clean(f.client),product:clean(f.product),qty,amount:parseNum(f.amount)??0,ticket:''});if(clean(f.phone))S.phones[key(f.client)]=clean(f.phone);save();render();const n=$('#sale');n.date.value=f.date;n.client.value=f.client;n.product.focus();toast('Venta guardada. Podés sumar otro producto de la misma compra.')}
+});
+
+/* ---------- ejemplo ---------- */
+function demo(){
+  let r=7;const rnd=()=>(r=r*16807%2147483647)/2147483647,s=empty();s.demo=true;
+  const kits=[[['Pintura látex 20 L',3900],['Rodillo de lana',420],['Cinta de enmascarar',160],['Enduido 4 L',690]],[['Cemento 25 kg',360],['Arena en bolsa',140],['Hidrófugo 5 L',780],['Balde de obra',210]],[['Cable 2,5 mm (rollo)',2850],['Caja de luz',45],['Llave térmica',520],['Cinta aisladora',95]],[['Alimento para perro 20 kg',2300],['Snacks para perro',240],['Pipeta antipulgas',560]]];
+  ['Construcciones del Sur','Ana Pereira','Electricidad Rivas','Pinturas Méndez','Jorge Silva','Edificio Las Palmas','Lucía Fernández','Reformas Oeste','Taller Molina','Marta Cabrera','Obra Bulevar','Diego Sosa','Veterinaria El Prado','Inmobiliaria Costa'].forEach((c,i)=>{
+    const kit=kits[i%4],every=14+Math.floor(rnd()*28),stop=i===5||i===10?135:Math.floor(rnd()*every*1.4),skip=1+i%(kit.length-1);
+    for(let d=stop;d<300;d+=Math.max(5,Math.round(every*(.8+rnd()*.4)))){const t=new Date();t.setDate(t.getDate()-d);kit.forEach(([p,pr],j)=>{if(j===0||(j!==skip&&rnd()<.65)){const n=1+Math.floor(rnd()*4);s.sales.push({date:iso(t),client:c,product:p,qty:n,amount:n*pr,ticket:''})}})}});
+  return s}
+(async()=>{try{db=await openDb();S=await loadDb()||demo()}catch{storageOk=false;S=demo()}render()})();
+</script>
+</body>
+</html>
